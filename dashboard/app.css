@@ -1,4 +1,6 @@
-/* Token Radar dashboard: one dark page, no framework, no network. */
+/* Token Radar dashboard: one dark page, no framework, no network.
+   Keyboard-first: every control is reachable by Tab, '/' jumps to search,
+   and focus is always visible. */
 :root {
   --bg: #0c1116;
   --panel: #131a21;
@@ -21,8 +23,11 @@ body {
   color: var(--ink);
   font: 15px/1.5 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
+::selection { background: var(--accent-dim); color: var(--ink); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .skip { position: absolute; left: -9999px; top: 0; background: var(--accent); color: #06110a; padding: 8px 14px; border-radius: 0 0 8px 0; }
 .skip:focus { left: 0; }
+.noscript { max-width: 1080px; margin: 0 auto; padding: 20px 18px; color: var(--warn); }
 .shell { max-width: 1080px; margin: 0 auto; padding: 20px 18px 48px; }
 .top { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; padding: 6px 0 16px; border-bottom: 1px solid var(--line); }
 .brand { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
@@ -34,7 +39,7 @@ body {
 .facts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 18px 0 6px; }
 .fact { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
 .fact span { display: block; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
-.fact b { font-size: 22px; }
+.fact b { font-size: 22px; font-variant-numeric: tabular-nums; }
 .controls { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin: 18px 0 12px; }
 .field label, .field .sub { display: block; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
 .field input, .field select {
@@ -78,6 +83,18 @@ tbody tr[data-selected="true"] { background: var(--accent-dim); }
 .button { background: var(--accent); color: #06110a; border: 0; border-radius: 8px; padding: 9px 16px; font: inherit; font-weight: 700; cursor: pointer; }
 .model { padding: 18px 20px; }
 .model h2 { margin: 0 0 6px; font-size: 18px; }
+.risers { padding: 18px 20px; }
+.risers h2 { margin: 0 0 6px; font-size: 18px; }
+.risers p { color: var(--muted); margin: 6px 0 10px; }
+.riser-list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 20px; }
+.riser-list button {
+  display: block; width: 100%; text-align: left; background: var(--bg);
+  color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px 12px; font: inherit; cursor: pointer;
+}
+.riser-list button:hover, .riser-list button:focus-visible { border-color: var(--accent); }
+.riser-list b { display: block; font-size: 14px; }
+.riser-list .sub { display: block; margin-top: 2px; }
 .model p { color: var(--muted); margin: 6px 0; }
 .formula { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; overflow-x: auto; white-space: nowrap; }
 .detail { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 14px; padding: 0; width: min(680px, 94vw); max-height: 88vh; overflow: auto; }
@@ -100,4 +117,11 @@ tbody tr[data-selected="true"] { background: var(--accent-dim); }
   .lede h1 { font-size: 24px; }
   .equation { grid-template-columns: 1fr; }
   .bar { display: none; }
+}
+@media print {
+  body { background: #fff; color: #111; }
+  .controls, .tabs, .skip { display: none; }
+  .panel, .fact { border-color: #999; }
+  .model { break-inside: avoid; }
+  .bar i { background: #333; }
 }

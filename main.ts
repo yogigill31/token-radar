@@ -6,6 +6,9 @@
 // and screenshots/ to /output. Last, it writes /output/dossier.json, the
 // summary the judge reads, with the vendored make.fun library.
 //
+// The model is radar-3: implied value is TVL x base multiple, then growth,
+// category momentum, maturity and chain breadth, one function for every row.
+//
 // The dashboard is a static page, no framework and no network:
 // dashboard/index.html, dashboard/app.css and dashboard/app.js read
 // /output/data.js, which this program writes from the same board.
@@ -56,7 +59,6 @@ writeFileSync(join(out, 'data.js'), dataScript(radar));
 
 /** Copy one directory's regular files into `to`, skipping names that start with a dot. */
 function copyFiles(from: string, to: string): string[] {
-  if (!existsSync(from)) return [];
   mkdirSync(to, { recursive: true });
   const copied: string[] = [];
   for (const name of readdirSync(from)) {
@@ -69,7 +71,13 @@ function copyFiles(from: string, to: string): string[] {
   return copied;
 }
 
-copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
+const dashboardFiles = copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
+for (const needed of ['index.html', 'app.js', 'app.css']) {
+  if (!dashboardFiles.includes(needed)) {
+    process.stderr.write(`token radar: dashboard/ is missing ${needed}: the page cannot render without it\n`);
+    process.exit(1);
+  }
+}
 const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
 if (shots.length < 3) {
   process.stderr.write(`token radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 3, the board, a detail view and a filtered view\n`);
@@ -85,7 +93,12 @@ for (const name of shots) {
 // The dossier is written last: the scorer rebuilds it from this /output and compares bytes.
 writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } }));
 
+const top = board
+  .slice(0, 3)
+  .map((r) => `#${r.rank} ${r.slug} ($${r.implied_value_usd.toLocaleString('en-US')})`)
+  .join(', ');
 process.stdout.write(
-  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
-    `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
+  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside) with the ${radar.model_version} model\n` +
+    `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dashboardFiles.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n` +
+    `token radar: top of the board: ${top}\n`,
 );

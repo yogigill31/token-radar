@@ -1,6 +1,8 @@
 // Token Radar dashboard. Reads window.RADAR (written beside dashboard/ by
 // main.ts) and renders the ranked board, a filterable table, a per-protocol
 // detail view with the model's own inputs and the protocol's farm plan.
+// The page recomputes each row's implied value, including its category
+// momentum multiplier, and checks it against the number board.json carries.
 // No network: every byte it shows is in data.js.
 (function () {
   'use strict';
@@ -29,15 +31,18 @@
   }
   // The model in one function: the page recomputes a row from the snapshot
   // figures and checks the number board.json carries, so the page's code and
-  // the board's data are visibly the same arithmetic.
+  // the board's data are visibly the same arithmetic. Momentum is carried in
+  // the row itself: the category medians are computed where the board is
+  // built, and the page applies the multiplier the row carries.
   function impliedOf(row, model) {
     var growth = Math.min(model.growth_cap, Math.max(model.growth_floor, row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d));
     var growthMult = 1 + (growth / 100) * model.growth_weight;
+    var momentum = row.momentum_multiplier === null || row.momentum_multiplier === undefined ? 1 : row.momentum_multiplier;
     var age = row.age_days === null || row.age_days === undefined ? model.unknown_age_days : row.age_days;
     var maturity = model.maturity_floor + (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
     var extra = Math.min(Math.max((row.chains || []).length - 1, 0), model.breadth_max_chains);
     var breadth = 1 + extra * model.breadth_per_chain;
-    return Math.max(1, Math.round(row.tvl_usd * model.base_multiple * growthMult * maturity * breadth));
+    return Math.max(1, Math.round(row.tvl_usd * model.base_multiple * growthMult * momentum * maturity * breadth));
   }
 
   function el(tag, attrs) {
@@ -302,15 +307,37 @@
     );
   }
 
+  function risersPanel() {
+    if (!DATA.risers || DATA.risers.length === 0) return null;
+    var items = DATA.risers.map(function (r) {
+      var mult = r.momentum_multiplier === null || r.momentum_multiplier === undefined ? 1 : r.momentum_multiplier;
+      return el('li', null,
+        el('button', {
+          type: 'button',
+          onclick: function () { openDetail(r.slug); },
+          'aria-label': r.name + ', rank ' + r.rank + ', momentum ' + mult.toFixed(2) + 'x'
+        },
+          el('b', { text: '#' + r.rank + ' ' + r.name }),
+          el('span', { class: 'sub', text: (r.category || 'Other') + ' · momentum ' + mult.toFixed(2) + 'x · ' + fmtUsd(r.implied_value_usd) })
+        )
+      );
+    });
+    return el('section', { class: 'panel risers' },
+      el('h2', { text: 'Running hot this week' }),
+      el('p', { class: 'sub', text: 'The board rows whose week runs furthest ahead of their own category\'s median week. Momentum above 1.00x only — a protocol merely drifting with its category is not a riser. Select one for its model and farm plan.' }),
+      el('ol', { class: 'riser-list' }, items)
+    );
+  }
+
   function modelPanel() {
     var m = DATA.model;
     return el('section', { class: 'panel model' },
       el('h2', { text: 'How implied value is computed' }),
       el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.' }),
       el('div', { class: 'formula' },
-        'implied = round( tvl_usd x ' + m.base_multiple + ' x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (1 + min(chains - 1, ' + m.breadth_max_chains + ') x ' + m.breadth_per_chain + ') )'
+        'implied = round( tvl_usd x ' + m.base_multiple + ' x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (1 + clamp(change_7d - category median, ' + m.momentum_floor + ', ' + m.momentum_cap + ') / 100 x ' + m.momentum_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (1 + min(chains - 1, ' + m.breadth_max_chains + ') x ' + m.breadth_per_chain + ') )'
       ),
-      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. Chain breadth rewards protocols live on more chains, where a launch reaches more wallets. The early radar is every pre-token protocol below the watchlist floor, by TVL, and the live-token protocols are set aside with their market caps shown.' })
+      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. Chain breadth rewards protocols live on more chains, where a launch reaches more wallets. Category momentum compares a protocol\'s week with its own category\'s median week, so a protocol running hot against its peers scores above one merely drifting with them. The early radar is every pre-token protocol below the watchlist floor, by TVL, and the live-token protocols are set aside with their market caps shown.' })
     );
   }
 
@@ -340,6 +367,7 @@
         el('div', null, el('span', { text: 'Age with no token' }), el('b', { class: 'num', text: fmtAge(row.age_days) })),
         el('div', null, el('span', { text: 'Chains live' }), el('b', { class: 'num', text: String(row.chains ? row.chains.length : 0) })),
         el('div', null, el('span', { text: 'Growth multiplier' }), el('b', { class: 'num', text: String(row.growth_multiplier) })),
+        el('div', null, el('span', { text: 'Momentum multiplier' }), el('b', { class: 'num', text: String(row.momentum_multiplier === null || row.momentum_multiplier === undefined ? 1 : row.momentum_multiplier) })),
         el('div', null, el('span', { text: 'Maturity multiplier' }), el('b', { class: 'num', text: String(row.maturity_multiplier) })),
         el('div', null, el('span', { text: 'Breadth multiplier' }), el('b', { class: 'num', text: String(row.breadth_multiplier) })),
         el('div', null, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) }))
@@ -369,8 +397,12 @@
     shell.appendChild(lede());
     shell.appendChild(controls());
     shell.appendChild(state.tab === 'pre-token' ? boardTable() : liveTable());
-    if (state.tab === 'pre-token') shell.appendChild(modelPanel());
-    shell.appendChild(el('div', { class: 'foot', text: 'Snapshot ' + DATA.as_of + ' · DefiLlama protocol index · ' + DATA.model_version + ' model · Implied values are estimates from TVL, growth, age and chain breadth, not prices.' }));
+    if (state.tab === 'pre-token') {
+      var risers = risersPanel();
+      if (risers) shell.appendChild(risers);
+      shell.appendChild(modelPanel());
+    }
+    shell.appendChild(el('div', { class: 'foot', text: 'Snapshot ' + DATA.as_of + ' · DefiLlama protocol index · ' + DATA.model_version + ' model · Implied values are estimates from TVL, growth, category momentum, age and chain breadth, not prices.' }));
     app.appendChild(shell);
     app.setAttribute('aria-busy', 'false');
     if (!dialog.isConnected) app.appendChild(dialog);
@@ -381,5 +413,14 @@
   render();
   window.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && dialog.open) dialog.close();
+    if (e.key === '/' && !dialog.open) {
+      var target = e.target;
+      var typing = target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA');
+      if (!typing) {
+        e.preventDefault();
+        var q = document.getElementById('q');
+        if (q) q.focus();
+      }
+    }
   });
 })();

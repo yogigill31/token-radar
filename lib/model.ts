@@ -12,6 +12,11 @@
 //                                                  at roughly a fifth of TVL)
 //   growth     = clamp(change_7d, -60, 120) %
 //   growthMult = 1 + growth/100 x GROWTH_WEIGHT   (0.5)
+//   momentum   = clamp(change_7d - categoryMedian, -30, 60) %
+//                                                  (how far this protocol's
+//                                                  week runs ahead of its own
+//                                                  category's median week)
+//   momentumMult = 1 + momentum/100 x MOMENTUM_WEIGHT (0.25)
 //   maturity   = 0.6 + min(age_days, 1095)/1095 x 0.4
 //                                                  (age unknown: 365 days)
 //   breadth    = 1 + 0.04 x min(chains - 1, 5)    (0.04 per extra chain,
@@ -20,7 +25,15 @@
 //                                                  chains reaches more
 //                                                  wallets than a one-chain
 //                                                  one, so it is worth more)
-//   implied    = max(1, round(base x growthMult x maturity x breadth))
+//   implied    = max(1, round(base x growthMult x momentumMult
+//                      x maturity x breadth))
+//
+// Momentum is relative, not absolute: a lending protocol up 8% in a week
+// when lending's median is up 2% is running hot; the same 8% when its
+// category's median is up 12% is lagging. The median is taken over the
+// rankable pre-token protocols of the category that report a 7d change, so
+// no name is ever special-cased and a category with no reported change
+// scores momentum 1.00, exactly neutral.
 //
 // The watchlist (TVL >= $50M, no token, not versioned, not a wrapped/staked/
 // bridged product) is the floor: every watchlist slug is on the board. The
@@ -56,6 +69,9 @@ export interface ModelConstants {
   growth_weight: number;
   growth_floor: number;
   growth_cap: number;
+  momentum_weight: number;
+  momentum_floor: number;
+  momentum_cap: number;
   maturity_floor: number;
   maturity_range: number;
   maturity_days: number;
@@ -69,6 +85,9 @@ export const MODEL: ModelConstants = {
   growth_weight: 0.5,
   growth_floor: -60,
   growth_cap: 120,
+  momentum_weight: 0.25,
+  momentum_floor: -30,
+  momentum_cap: 60,
   maturity_floor: 0.6,
   maturity_range: 0.4,
   maturity_days: 1095,
@@ -78,7 +97,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 
 /** Pre-token protocols below the watchlist floor the early radar carries, by TVL. */
 export const EARLY_ROWS = 160;
@@ -107,6 +126,8 @@ export interface BoardRow {
     base_multiple: number;
     growth_pct: number;
     growth_multiplier: number;
+    momentum_pct: number;
+    momentum_multiplier: number;
     maturity_multiplier: number;
     breadth_multiplier: number;
     age_days: number | null;
@@ -129,6 +150,7 @@ export interface RadarRow {
   age_days: number | null;
   implied_value_usd: number;
   growth_multiplier: number;
+  momentum_multiplier: number;
   maturity_multiplier: number;
   breadth_multiplier: number;
 }
@@ -157,6 +179,8 @@ export interface RadarData {
   live_size: number;
   rows: RadarRow[];
   live: LiveRow[];
+  /** The eight protocols running hottest against their own categories. */
+  risers: RadarRow[];
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -186,17 +210,58 @@ export interface Implied {
   implied: number;
   growthPct: number;
   growthMult: number;
+  momentumPct: number;
+  momentumMult: number;
   maturityMult: number;
   breadthMult: number;
   age: number | null;
 }
 
+/** The middle of a sorted list of numbers, or the mean of the two middles. */
+function median(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid]!;
+  return (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/**
+ * One median 7d change per category, over the rankable pre-token protocols
+ * that report one. A category with no reported change gets no median, and
+ * protocols in it score momentum exactly neutral.
+ */
+export function categoryMedians(protocols: SnapshotProtocol[]): Map<string, number | null> {
+  const byCategory = new Map<string, number[]>();
+  for (const p of protocols) {
+    if (!isRankable(p) || p.change_7d === null) continue;
+    const key = p.category ?? '';
+    const list = byCategory.get(key);
+    if (list === undefined) byCategory.set(key, [p.change_7d]);
+    else list.push(p.change_7d);
+  }
+  const medians = new Map<string, number | null>();
+  for (const [key, values] of byCategory) medians.set(key, median(values));
+  return medians;
+}
+
 /** The multipliers and the implied value one protocol gets under `model`. */
-export function impliedValue(p: SnapshotProtocol, asOf: string, model: ModelConstants): Implied {
+export function impliedValue(
+  p: SnapshotProtocol,
+  asOf: string,
+  model: ModelConstants,
+  medians: Map<string, number | null> = new Map(),
+): Implied {
   const age = ageDays(asOf, p.listed_at);
   const rawGrowth = finite(p.change_7d, 0);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
   const growthMult = 1 + (growthPct / 100) * model.growth_weight;
+  const categoryMedian = medians.get(p.category ?? '') ?? null;
+  const momentumPct =
+    p.change_7d === null || categoryMedian === null
+      ? 0
+      : Math.min(model.momentum_cap, Math.max(model.momentum_floor, p.change_7d - categoryMedian));
+  const momentumMult = 1 + (momentumPct / 100) * model.momentum_weight;
   const ageForModel = age ?? model.unknown_age_days;
   const maturityMult =
     model.maturity_floor +
@@ -204,8 +269,8 @@ export function impliedValue(p: SnapshotProtocol, asOf: string, model: ModelCons
   const extraChains = Math.min(Math.max(p.chains.length - 1, 0), model.breadth_max_chains);
   const breadthMult = 1 + extraChains * model.breadth_per_chain;
   const base = p.tvl_usd * model.base_multiple;
-  const implied = Math.max(1, Math.round(base * growthMult * maturityMult * breadthMult));
-  return { implied, growthPct, growthMult, maturityMult, breadthMult, age };
+  const implied = Math.max(1, Math.round(base * growthMult * momentumMult * maturityMult * breadthMult));
+  return { implied, growthPct, growthMult, momentumPct, momentumMult, maturityMult, breadthMult, age };
 }
 
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
@@ -230,6 +295,7 @@ const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
   const index = bySlug(snapshot.protocols);
+  const medians = categoryMedians(snapshot.protocols);
   const chosen = new Map<string, { p: SnapshotProtocol; source: 'watchlist' | 'early' }>();
   for (const slug of snapshot.watchlist) {
     const p = index.get(slug);
@@ -242,7 +308,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   for (const p of early) chosen.set(p.slug, { p, source: 'early' });
 
   const scored = [...chosen.values()].map(({ p, source }) => {
-    const v = impliedValue(p, snapshot.as_of, model);
+    const v = impliedValue(p, snapshot.as_of, model, medians);
     return { p, source, v };
   });
   scored.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
@@ -266,6 +332,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       base_multiple: model.base_multiple,
       growth_pct: s.v.growthPct,
       growth_multiplier: round4(s.v.growthMult),
+      momentum_pct: round4(s.v.momentumPct),
+      momentum_multiplier: round4(s.v.momentumMult),
       maturity_multiplier: round4(s.v.maturityMult),
       breadth_multiplier: round4(s.v.breadthMult),
       age_days: s.v.age,
@@ -412,6 +480,7 @@ export function radarRow(row: BoardRow): RadarRow {
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
     growth_multiplier: row.model.growth_multiplier,
+    momentum_multiplier: row.model.momentum_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     breadth_multiplier: row.model.breadth_multiplier,
   };
@@ -422,6 +491,22 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
   const early = board.filter((r) => r.source === 'early').length;
+  /**
+   * Running hot: the eight board rows whose week runs furthest ahead of
+   * their own category's median week. Momentum above 1.00 only — a
+   * protocol merely drifting with its category is not a riser, however
+   * large its TVL. Ties break on implied value, so the list is stable.
+   */
+  const risers = board
+    .filter((r) => r.model.momentum_multiplier > 1)
+    .sort(
+      (a, b) =>
+        b.model.momentum_multiplier - a.model.momentum_multiplier ||
+        b.implied_value_usd - a.implied_value_usd ||
+        (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0),
+    )
+    .slice(0, 8)
+    .map(radarRow);
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -434,6 +519,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     live_size: live.length,
     rows: board.map(radarRow),
     live,
+    risers,
   };
   return { board, radar };
 }
@@ -483,6 +569,7 @@ export function parseSnapshot(text: string): Snapshot {
 
 /** Why a board is not one the gate will take, or null: coverage, ranks, order, one shared implied value, and farm steps. */
 export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null {
+  if (board.length < 100) return `the board has ${board.length} rows: the gate takes 100 to 4000`;
   const slugs = new Set(board.map((r) => r.slug));
   const missing = snapshot.watchlist.filter((s) => !slugs.has(s));
   if (missing.length > 0) return `the board misses ${missing.length} watchlist slug${missing.length === 1 ? '' : 's'}: ${missing.slice(0, 5).join(', ')}`;
